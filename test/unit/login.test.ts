@@ -7,7 +7,10 @@ import FacebookHandler from "../../src/handlers/FacebookHandler";
 import { createHandler } from "../../src/handlers/HandlerFactory";
 import { AUTH_CONNECTION, UX_MODE } from "../../src/utils/enums";
 import { CustomAuthLoginError, CustomAuthLoginErrorPrefix } from "../../src/utils/error";
+import { VerifierLookupRequest } from "@toruslabs/torus.js";
+
 import type { CustomAuthArgs, ILoginHandler, LoginWindowResponse, TorusConnectionResponse } from "../../src/utils/interfaces";
+import { SkipTorusKey } from "../../src/utils/interfaces";
 
 vi.mock("@toruslabs/torus.js", () => {
   function Torus(this: Record<string, unknown>) {
@@ -16,7 +19,12 @@ vi.mock("@toruslabs/torus.js", () => {
     });
   }
   Torus.setAPIKey = vi.fn();
-  return { Torus };
+  return {
+    Torus,
+    VerifierLookupRequest: vi.fn().mockResolvedValue({
+      keyResult: { keys: [] },
+    }),
+  };
 });
 
 vi.mock("@toruslabs/fetch-node-details", () => ({
@@ -297,6 +305,105 @@ describe("CustomAuth", () => {
           authConnection: AUTH_CONNECTION.FACEBOOK,
         })
       );
+    });
+  });
+
+  describe("triggerLogin – skipTorusKey", () => {
+    function setupPopupLogin() {
+      const handler = mockLoginHandler();
+      vi.mocked(createHandler).mockReturnValue(handler);
+      return handler;
+    }
+
+    it("skips retrieveShares when skipTorusKey is Always", async () => {
+      const CustomAuth = await getCustomAuth();
+      const auth = new CustomAuth(BASE_ARGS);
+      auth.isInitialized = true;
+      setupPopupLogin();
+
+      const result = await auth.triggerLogin({
+        authConnection: "google",
+        authConnectionId: "google-verifier",
+        clientId: "google-client-id",
+        skipTorusKey: SkipTorusKey.Always,
+      });
+
+      expect(vi.mocked(auth.torus.retrieveShares)).not.toHaveBeenCalled();
+      expect(VerifierLookupRequest).not.toHaveBeenCalled();
+      expect(result?.userInfo?.userId).toBe("user@test.com");
+      expect(result?.existingPk).toBeUndefined();
+      expect(result?.finalKeyData).toBeUndefined();
+    });
+
+    it("looks up existingPk without retrieving shares when checkIfNewKey is true and skip is Always", async () => {
+      const CustomAuth = await getCustomAuth();
+      setupPopupLogin();
+      vi.mocked(VerifierLookupRequest).mockResolvedValueOnce({
+        keyResult: { keys: [{ pub_key_X: "pkx", pub_key_Y: "pky", address: "0xabc" }] },
+        serverTimeOffset: 0,
+        errorResult: undefined,
+      });
+
+      const auth = new CustomAuth(BASE_ARGS);
+      auth.isInitialized = true;
+
+      const result = await auth.triggerLogin({
+        authConnection: "google",
+        authConnectionId: "google-verifier",
+        clientId: "google-client-id",
+        skipTorusKey: SkipTorusKey.Always,
+        checkIfNewKey: true,
+      });
+
+      expect(VerifierLookupRequest).toHaveBeenCalled();
+      expect(vi.mocked(auth.torus.retrieveShares)).not.toHaveBeenCalled();
+      expect(result?.existingPk).toEqual({ X: "pkx", Y: "pky" });
+    });
+
+    it("retrieves shares for existing keys when skipTorusKey is IfNew", async () => {
+      const CustomAuth = await getCustomAuth();
+      setupPopupLogin();
+      vi.mocked(VerifierLookupRequest).mockResolvedValueOnce({
+        keyResult: { keys: [{ pub_key_X: "pkx", pub_key_Y: "pky", address: "0xabc" }] },
+        serverTimeOffset: 0,
+        errorResult: undefined,
+      });
+
+      const auth = new CustomAuth(BASE_ARGS);
+      auth.isInitialized = true;
+
+      await auth.triggerLogin({
+        authConnection: "google",
+        authConnectionId: "google-verifier",
+        clientId: "google-client-id",
+        skipTorusKey: SkipTorusKey.IfNew,
+      });
+
+      expect(VerifierLookupRequest).toHaveBeenCalled();
+      expect(vi.mocked(auth.torus.retrieveShares)).toHaveBeenCalled();
+    });
+
+    it("skips retrieveShares for new keys when skipTorusKey is IfNew", async () => {
+      const CustomAuth = await getCustomAuth();
+      setupPopupLogin();
+      vi.mocked(VerifierLookupRequest).mockResolvedValueOnce({
+        keyResult: { keys: [] },
+        serverTimeOffset: 0,
+        errorResult: undefined,
+      });
+
+      const auth = new CustomAuth(BASE_ARGS);
+      auth.isInitialized = true;
+
+      const result = await auth.triggerLogin({
+        authConnection: "google",
+        authConnectionId: "google-verifier",
+        clientId: "google-client-id",
+        skipTorusKey: SkipTorusKey.IfNew,
+      });
+
+      expect(vi.mocked(auth.torus.retrieveShares)).not.toHaveBeenCalled();
+      expect(result?.existingPk).toBeUndefined();
     });
   });
 
